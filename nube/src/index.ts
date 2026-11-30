@@ -40,17 +40,25 @@ export class Evaluador extends Container<Env> {
     throw error;
   }
 
-  /** El contenedor lee los secretos solo al arrancar: si cambiaron desde entonces, lo apaga para que arranque de nuevo. */
-  async asegurarSecretos(huella: string): Promise<void> {
-    const anterior = await this.ctx.storage.get<string>("huella_secretos");
-    if (anterior === huella) return;
-    console.log("Evaluador GD: cambiaron los secretos, se reinicia el contenedor");
-    try {
-      await this.destroy();
-    } catch {
-      // no estaba encendido
+  override async fetch(req: Request): Promise<Response> {
+    // El contenedor lee los secretos solo al arrancar: si cambiaron desde entonces, lo apaga para que arranque de nuevo
+    const huella = await huellaSecretos(this.env);
+    if ((await this.ctx.storage.get<string>("huella_secretos")) !== huella) {
+      console.log("Evaluador GD: secretos nuevos, se reinicia el contenedor");
+      try {
+        await this.destroy();
+      } catch {
+        // no estaba encendido
+      }
+      await this.ctx.storage.put("huella_secretos", huella);
     }
-    await this.ctx.storage.put("huella_secretos", huella);
+    // El primer arranque (descargar la imagen, conectar con Supabase y restaurar archivos) pasa de los 20 s que
+    // espera la librería por defecto: se le dan hasta 3 minutos. Si ya está encendido, vuelve de inmediato.
+    await this.startAndWaitForPorts({
+      ports: 8765,
+      cancellationOptions: { instanceGetTimeoutMS: 60_000, portReadyTimeoutMS: 180_000 },
+    });
+    return super.fetch(req);
   }
 }
 
@@ -67,13 +75,6 @@ export default {
     }
     // Una sola instancia: el Evaluador guarda sesiones y archivos en Postgres, pero conviene un solo proceso
     const contenedor = getContainer(env.EVALUADOR, "principal");
-    await contenedor.asegurarSecretos(await huellaSecretos(env));
-    // El primer arranque (descargar la imagen, conectar con Supabase y restaurar archivos) pasa de los 20 s que
-    // espera la librería por defecto: se le dan hasta 3 minutos. Si ya está encendido, vuelve de inmediato.
-    await contenedor.startAndWaitForPorts({
-      ports: 8765,
-      cancellationOptions: { instanceGetTimeoutMS: 60_000, portReadyTimeoutMS: 180_000 },
-    });
     const res = await contenedor.fetch(req);
     if (res.headers.get("X-Evaluador-Arranque") === "fallido") {
       // El Evaluador no arrancó: deja el error en el registro (wrangler tail evaluador-gd) y lo devuelve tal cual
