@@ -178,7 +178,9 @@ def ingresar(correo, clave, ip="", agente=""):
 # El sitio común (Worker de la Ruta) autentica a la persona y reenvía /evaluador/* con su identidad firmada:
 # X-GD-Usuario (correo), X-GD-Nombre (codificado como URI), X-GD-Rol (usuario|admin), X-GD-Fecha (segundos Unix)
 # y X-GD-Firma = HMAC-SHA256 hex de «v1⏎fecha⏎correo⏎nombre⏎rol» (una línea por campo) con el secreto compartido GD_PORTAL_SECRETO.
-PORTAL_VENTANA_S = 120  # tolerancia de la fecha de la firma (relojes distintos y reintentos)
+# tolerancia de la fecha de la firma: relojes distintos, reintentos y, en la nube, el primer arranque del
+# contenedor (hasta 3 minutos entre que la Ruta firma y la petición llega al Evaluador)
+PORTAL_VENTANA_S = 300
 
 
 def firma_portal(secreto, fecha, correo, nombre, rol):

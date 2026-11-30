@@ -16,6 +16,9 @@ import traceback
 import zipfile
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# Las pruebas crean usuarios, tickets y leads de mentira: nunca contra la base de la nube (Supabase), aunque
+# EVALUADOR_DB_URL esté definida en el equipo. Se quita aquí y la heredan los servidores que arrancan las pruebas.
+os.environ.pop("EVALUADOR_DB_URL", None)
 TMP = tempfile.mkdtemp(prefix="evaluador_pruebas_")
 os.environ["EVALUADOR_USUARIOS"] = os.path.join(TMP, "usuarios.db")
 os.environ["EVALUADOR_EVALUACIONES"] = os.path.join(TMP, "evaluaciones.db")
