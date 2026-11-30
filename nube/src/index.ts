@@ -43,6 +43,13 @@ export default {
       return new Response("Evaluador GD sin configurar: faltan EVALUADOR_DB_URL o GD_PORTAL_SECRETO", { status: 503 });
     }
     // Una sola instancia: el Evaluador guarda sesiones y archivos en Postgres, pero conviene un solo proceso
-    return getContainer(env.EVALUADOR, "principal").fetch(req);
+    const contenedor = getContainer(env.EVALUADOR, "principal");
+    // El primer arranque (descargar la imagen, conectar con Supabase y restaurar archivos) pasa de los 20 s que
+    // espera la librería por defecto: se le dan hasta 3 minutos. Si ya está encendido, vuelve de inmediato.
+    await contenedor.startAndWaitForPorts({
+      ports: 8765,
+      cancellationOptions: { instanceGetTimeoutMS: 60_000, portReadyTimeoutMS: 180_000 },
+    });
+    return contenedor.fetch(req);
   },
 } satisfies ExportedHandler<Env>;
