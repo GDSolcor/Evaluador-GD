@@ -1,0 +1,32 @@
+{
+  // Evaluador GD en Cloudflare Containers. Lo usa la Ruta de desarrollo GD (/evaluador/*) por service binding.
+  // Publicar (necesita Docker en marcha):  cd nube && npm install && npx wrangler deploy
+  "name": "evaluador-gd",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // Sin dirección pública: solo se entra por la Ruta, que hace el inicio de sesión y firma la identidad
+  "workers_dev": false,
+  "preview_urls": false,
+
+  "containers": [
+    {
+      "class_name": "Evaluador",
+      "image": "../Dockerfile",
+      "image_build_context": "..",
+      // standard-1: 1/2 vCPU, 4 GiB de memoria
+      "instance_type": "standard-1",
+      "max_instances": 1
+    }
+  ],
+  "durable_objects": { "bindings": [{ "name": "EVALUADOR", "class_name": "Evaluador" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Evaluador"] }],
+
+  // Dirección fija para los enlaces de los correos
+  "vars": { "EVALUADOR_URL_PUBLICA": "https://ruta-desarrollo-gd.solcor.workers.dev/evaluador" },
+
+  "observability": { "enabled": true }
+
+  // Secretos: EVALUADOR_DB_URL y GD_PORTAL_SECRETO (npx wrangler secret put <NOMBRE>)
+}

@@ -1,0 +1,48 @@
+/**
+ * Evaluador GD en Cloudflare: este Worker corre el contenedor del Evaluador (Dockerfile de la raíz del repositorio)
+ * y le pasa cada petición. No tiene dirección pública (workers_dev: false): solo lo llama la Ruta de desarrollo GD
+ * por service binding (EVALUADOR_SERVICIO), con la identidad firmada con GD_PORTAL_SECRETO.
+ *
+ * Secretos (npx wrangler secret put <NOMBRE>): EVALUADOR_DB_URL (cadena «Session pooler» de Supabase)
+ * y GD_PORTAL_SECRETO (el mismo que tiene la Ruta).
+ */
+import { Container, getContainer } from "@cloudflare/containers";
+
+interface Env {
+  EVALUADOR: DurableObjectNamespace<Evaluador>;
+  EVALUADOR_DB_URL: string;
+  GD_PORTAL_SECRETO: string;
+  EVALUADOR_URL_PUBLICA?: string;
+}
+
+export class Evaluador extends Container<Env> {
+  defaultPort = 8765;
+  // Se apaga tras 2 horas sin uso; la siguiente visita lo vuelve a encender (tarda unos segundos)
+  sleepAfter = "2h";
+  // Necesita salir a internet: Supabase, Microsoft Graph y las fuentes de datos públicas
+  enableInternet = true;
+
+  constructor(ctx: ConstructorParameters<typeof Container<Env>>[0], env: Env) {
+    super(ctx, env);
+    this.envVars = {
+      EVALUADOR_DB_URL: env.EVALUADOR_DB_URL,
+      GD_PORTAL_SECRETO: env.GD_PORTAL_SECRETO,
+      EVALUADOR_URL_PUBLICA: env.EVALUADOR_URL_PUBLICA ?? "",
+    };
+  }
+
+  override onError(error: unknown) {
+    console.error("Evaluador GD (contenedor):", error);
+    throw error;
+  }
+}
+
+export default {
+  async fetch(req: Request, env: Env): Promise<Response> {
+    if (!env.EVALUADOR_DB_URL || !env.GD_PORTAL_SECRETO) {
+      return new Response("Evaluador GD sin configurar: faltan EVALUADOR_DB_URL o GD_PORTAL_SECRETO", { status: 503 });
+    }
+    // Una sola instancia: el Evaluador guarda sesiones y archivos en Postgres, pero conviene un solo proceso
+    return getContainer(env.EVALUADOR, "principal").fetch(req);
+  },
+} satisfies ExportedHandler<Env>;
