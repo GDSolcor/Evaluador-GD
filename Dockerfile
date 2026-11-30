@@ -22,4 +22,4 @@ RUN mkdir -p /app/datos_usuario && chown -R evaluador:evaluador /app/datos_usuar
 USER evaluador
 EXPOSE 8765
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s CMD python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8765/login', timeout=4)"
-CMD ["python", "servidor.py", "--red", "--puerto", "8765", "--sin-navegador"]
+CMD ["python", "herramientas/arranque_nube.py"]

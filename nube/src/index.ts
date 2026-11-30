@@ -31,6 +31,10 @@ export class Evaluador extends Container<Env> {
     };
   }
 
+  override onStop(params: { exitCode: number; reason: string }) {
+    console.log(`Evaluador GD (contenedor) se detuvo: código ${params.exitCode}, motivo ${params.reason}`);
+  }
+
   override onError(error: unknown) {
     console.error("Evaluador GD (contenedor):", error);
     throw error;
@@ -50,6 +54,11 @@ export default {
       ports: 8765,
       cancellationOptions: { instanceGetTimeoutMS: 60_000, portReadyTimeoutMS: 180_000 },
     });
-    return contenedor.fetch(req);
+    const res = await contenedor.fetch(req);
+    if (res.headers.get("X-Evaluador-Arranque") === "fallido") {
+      // El Evaluador no arrancó: deja el error en el registro (wrangler tail evaluador-gd) y lo devuelve tal cual
+      console.error(await res.clone().text());
+    }
+    return res;
   },
 } satisfies ExportedHandler<Env>;
