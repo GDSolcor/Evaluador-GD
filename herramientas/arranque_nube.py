@@ -42,13 +42,20 @@ def diagnostico_red():
     import urllib.parse
     import urllib.request
 
-    url = os.environ.get("EVALUADOR_DB_URL", "").strip()
-    lineas = [f"EVALUADOR_DB_URL: {'definida' if url else 'VACÍA'} ({len(url)} caracteres)"]
+    import re
+
+    def sin_clave(texto):
+        # Nunca deja ver la contraseña, aunque la cadena venga mal formada
+        return re.sub(r"(://[^:/@\s]*:)[^@\s]*@", r"\1***@", str(texto))
+
+    url = os.environ.get("EVALUADOR_DB_URL", "").strip().lstrip("﻿")
+    lineas = [f"EVALUADOR_DB_URL: {'definida' if url else 'VACÍA'} ({len(url)} caracteres, "
+              f"empieza con {'postgresql://' if url.startswith(('postgresql://', 'postgres://')) else 'algo distinto de postgresql://'})"]
     if not url:
         return "\n".join(lineas)
     u = urllib.parse.urlsplit(url)
     host, puerto = u.hostname or "", u.port or 5432
-    lineas.append(f"servidor: {host}:{puerto}  usuario: {u.username}  base: {u.path.lstrip('/')}")
+    lineas.append(f"servidor: {host}:{puerto}  usuario: {u.username}")
     try:
         ips = sorted({a[4][0] for a in socket.getaddrinfo(host, puerto, proto=socket.IPPROTO_TCP)})
         lineas.append(f"DNS: {', '.join(ips)}")
@@ -74,7 +81,7 @@ def diagnostico_red():
             lineas.append("Postgres: conecta (" + c.execute("select version()").fetchone()[0][:40] + ")")
     except Exception as e:
         lineas.append("Postgres: FALLA " + str(e).replace(u.password or "\0", "***"))
-    return "\n".join(lineas)
+    return sin_clave("\n".join(lineas))
 
 
 if __name__ == "__main__":
@@ -90,6 +97,10 @@ if __name__ == "__main__":
         motivo = traceback.format_exc()
     try:
         motivo = "Diagnóstico de red:\n" + diagnostico_red() + "\n\n" + motivo
+        # el traceback de Postgres también podría citar la cadena de conexión
+        clave = __import__("urllib.parse").parse.urlsplit(os.environ.get("EVALUADOR_DB_URL", "").strip().lstrip("﻿")).password
+        if clave:
+            motivo = motivo.replace(clave, "***")
     except Exception:
         motivo += "\n\n(el diagnóstico de red también falló)\n" + traceback.format_exc()
     print(motivo, file=sys.stderr, flush=True)

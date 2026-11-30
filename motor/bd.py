@@ -18,7 +18,8 @@ import re
 import sqlite3
 import threading
 
-URL = os.environ.get("EVALUADOR_DB_URL", "").strip()
+# strip("﻿"): un secreto guardado desde PowerShell puede llegar con la marca BOM al comienzo
+URL = os.environ.get("EVALUADOR_DB_URL", "").strip().strip("﻿")
 NUBE = bool(URL)
 COMUN = "ev_comun"  # funciones compartidas (ev_caja, sin_tildes)
 

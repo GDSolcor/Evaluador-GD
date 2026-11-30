@@ -121,7 +121,7 @@ def rondas_cercanas(poligonos, ronda):
 COOKIE = "evaluador_sesion"
 # Modo portal: con este secreto, el Evaluador acepta la identidad firmada por el sitio común (Worker de la Ruta de
 # desarrollo GD) y no pide su propio login. Sin él, todo funciona como siempre (login propio).
-PORTAL_SECRETO = os.environ.get("GD_PORTAL_SECRETO", "")
+PORTAL_SECRETO = os.environ.get("GD_PORTAL_SECRETO", "").strip().strip("﻿")
 URL_PUBLICA = os.environ.get("EVALUADOR_URL_PUBLICA", "").rstrip("/")  # p. ej. https://evaluador.solcor.co
 MAX_CUERPO = 150 * 1024 * 1024      # KMZ, CTL, fichas PDF, imágenes de mapa de los informes, adjuntos de soporte
 MAX_CUERPO_PUBLICO = 64 * 1024       # ingreso y recuperación: solo correo y contraseña
