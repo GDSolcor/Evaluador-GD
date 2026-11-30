@@ -39,6 +39,25 @@ export class Evaluador extends Container<Env> {
     console.error("Evaluador GD (contenedor):", error);
     throw error;
   }
+
+  /** El contenedor lee los secretos solo al arrancar: si cambiaron desde entonces, lo apaga para que arranque de nuevo. */
+  async asegurarSecretos(huella: string): Promise<void> {
+    const anterior = await this.ctx.storage.get<string>("huella_secretos");
+    if (anterior === huella) return;
+    console.log("Evaluador GD: cambiaron los secretos, se reinicia el contenedor");
+    try {
+      await this.destroy();
+    } catch {
+      // no estaba encendido
+    }
+    await this.ctx.storage.put("huella_secretos", huella);
+  }
+}
+
+async function huellaSecretos(env: Env): Promise<string> {
+  const datos = new TextEncoder().encode(`${env.EVALUADOR_DB_URL}\n${env.GD_PORTAL_SECRETO}\n${env.EVALUADOR_URL_PUBLICA ?? ""}`);
+  const h = await crypto.subtle.digest("SHA-256", datos);
+  return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export default {
@@ -48,6 +67,7 @@ export default {
     }
     // Una sola instancia: el Evaluador guarda sesiones y archivos en Postgres, pero conviene un solo proceso
     const contenedor = getContainer(env.EVALUADOR, "principal");
+    await contenedor.asegurarSecretos(await huellaSecretos(env));
     // El primer arranque (descargar la imagen, conectar con Supabase y restaurar archivos) pasa de los 20 s que
     // espera la librería por defecto: se le dan hasta 3 minutos. Si ya está encendido, vuelve de inmediato.
     await contenedor.startAndWaitForPorts({
