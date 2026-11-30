@@ -42,7 +42,7 @@ export class Evaluador extends Container<Env> {
 }
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (!env.EVALUADOR_DB_URL || !env.GD_PORTAL_SECRETO) {
       return new Response("Evaluador GD sin configurar: faltan EVALUADOR_DB_URL o GD_PORTAL_SECRETO", { status: 503 });
     }
@@ -58,6 +58,8 @@ export default {
     if (res.headers.get("X-Evaluador-Arranque") === "fallido") {
       // El Evaluador no arrancó: deja el error en el registro (wrangler tail evaluador-gd) y lo devuelve tal cual
       console.error(await res.clone().text());
+      // Lo apaga para que la siguiente visita lo arranque de nuevo (con la última imagen) en vez de seguir en error
+      ctx.waitUntil(contenedor.destroy().catch((e) => console.error("No se pudo apagar el contenedor:", e)));
     }
     return res;
   },
