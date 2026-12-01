@@ -883,6 +883,8 @@ def main():
     respaldar_bases()
     if catastro.disponible():
         catastro.estado_indice_codigos()  # si falta el índice por número predial, se arma en segundo plano
+    if bd.NUBE:  # contra Supabase la lista de operadores de red tarda ~30 s: se arma al arrancar, no en la primera visita
+        threading.Thread(target=red.arbol, daemon=True).start()
     if not correo.configurado():
         print("Aviso: correo no configurado (datos/config_correo.json + EVALUADOR_GRAPH_SECRETO o EVALUADOR_SMTP_CLAVE); "
               "los enlaces de acceso se verán en el panel de administración.")

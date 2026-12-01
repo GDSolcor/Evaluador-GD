@@ -142,7 +142,8 @@ def arbol():
         # el encuadre ignora elementos fuera de Colombia (la base trae algunos tramos con coordenadas erradas,
         # p. ej. un tramo de CTO_14522 en -83,05 / -4,39) para que "acercar al circuito" no muestre medio continente
         for layer, name, gt, x0, y0, x1, y1 in gis._db().execute(
-                "SELECT layer, name, geom_type, min(xmin), min(ymin), max(xmax), max(ymax) FROM features "
+                # min(name): en los puntos agrupados no importa cuál nombre; Postgres no admite la columna suelta
+                "SELECT layer, min(name), geom_type, min(xmin), min(ymin), max(xmax), max(ymax) FROM features "
                 "WHERE dataset='RED_ELECTRICA' AND xmin > -79.5 AND xmax < -66.5 AND ymin > -4.3 AND ymax < 13.6 "
                 "GROUP BY layer, CASE WHEN geom_type='Point' AND layer NOT IN "
                 f"({','.join(repr(c) for c in CAPAS_TRAFO)}) THEN '' ELSE name END, geom_type"):
