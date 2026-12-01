@@ -13,6 +13,7 @@ interface Env {
   EVALUADOR_DB_URL: string;
   GD_PORTAL_SECRETO: string;
   EVALUADOR_URL_PUBLICA?: string;
+  VERSION?: { id: string };
 }
 
 export class Evaluador extends Container<Env> {
@@ -41,10 +42,11 @@ export class Evaluador extends Container<Env> {
   }
 
   override async fetch(req: Request): Promise<Response> {
-    // El contenedor lee los secretos solo al arrancar: si cambiaron desde entonces, lo apaga para que arranque de nuevo
+    // El contenedor toma los secretos y la imagen solo al arrancar: si cambiaron (secretos nuevos o versión publicada
+    // nueva), lo apaga para que arranque de nuevo con lo vigente
     const huella = await huellaSecretos(this.env);
     if ((await this.ctx.storage.get<string>("huella_secretos")) !== huella) {
-      console.log("Evaluador GD: secretos nuevos, se reinicia el contenedor");
+      console.log("Evaluador GD: secretos o versión nuevos, se reinicia el contenedor");
       try {
         await this.destroy();
       } catch {
@@ -63,7 +65,7 @@ export class Evaluador extends Container<Env> {
 }
 
 async function huellaSecretos(env: Env): Promise<string> {
-  const datos = new TextEncoder().encode(`${env.EVALUADOR_DB_URL}\n${env.GD_PORTAL_SECRETO}\n${env.EVALUADOR_URL_PUBLICA ?? ""}`);
+  const datos = new TextEncoder().encode(`${env.EVALUADOR_DB_URL}\n${env.GD_PORTAL_SECRETO}\n${env.EVALUADOR_URL_PUBLICA ?? ""}\n${env.VERSION?.id ?? ""}`);
   const h = await crypto.subtle.digest("SHA-256", datos);
   return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }

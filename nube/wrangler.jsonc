@@ -26,6 +26,9 @@
   // Dirección fija para los enlaces de los correos
   "vars": { "EVALUADOR_URL_PUBLICA": "https://ruta-desarrollo-gd.solcor.workers.dev/evaluador" },
 
+  // Versión publicada: si cambia, el contenedor se reinicia con la imagen nueva (src/index.ts)
+  "version_metadata": { "binding": "VERSION" },
+
   "observability": { "enabled": true }
 
   // Secretos: EVALUADOR_DB_URL y GD_PORTAL_SECRETO (npx wrangler secret put <NOMBRE>)
