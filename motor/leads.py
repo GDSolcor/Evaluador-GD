@@ -10,7 +10,8 @@ pipeline de SharePoint con la convención de Desarrollo GD:
 
 El ID (GD 00NN) es el siguiente al mayor que exista en las carpetas del pipeline y del archivo.
 La raíz se toma de EVALUADOR_PIPELINE, de datos/config_pipeline.json {"raiz": "..."} o, si existe, de la carpeta
-sincronizada «Solcor Colombia S.A.S. - Desarrollo GD» del usuario de Windows.
+sincronizada «Solcor Colombia S.A.S. - Desarrollo GD» del usuario de Windows. Sin carpeta sincronizada (el Evaluador
+en la nube), las carpetas y los entregables van directo a SharePoint a través de la Ruta (motor/sharepoint.py).
 
 Base: datos/leads.db (SQLite). Todo el equipo ve todos los leads.
 """
@@ -20,6 +21,7 @@ import re
 import sqlite3
 
 import bd
+import sharepoint
 import threading
 import time
 from datetime import date, datetime
@@ -100,6 +102,8 @@ def url_sharepoint(rel=""):
                     continue
         except (ImportError, OSError):
             pass
+    if not base and not raiz and sharepoint.disponible():
+        base = _url_raiz_sp()
     if not base:
         return ""
     return base.rstrip("/").replace(" ", "%20") + ("/" + quote(rel.replace("\\", "/")) if rel else "")
@@ -151,11 +155,59 @@ def _proyectos_en_disco(raiz):
     return out
 
 
-def siguiente_id(raiz=None):
-    raiz = raiz or raiz_pipeline()
-    if not raiz:
+# ---------------------------------------------------------------- pipeline en SharePoint (sin carpeta sincronizada)
+_cache_sp = {"t": 0.0, "proyectos": None, "url": ""}
+
+
+def _usa_sp():
+    """True si no hay carpeta sincronizada y la Ruta da acceso a SharePoint (el Evaluador en la nube)."""
+    return raiz_pipeline() is None and sharepoint.disponible()
+
+
+def _url_raiz_sp():
+    """Enlace web de «Desarrollo GD» en SharePoint (se pregunta una vez)."""
+    if not _cache_sp["url"]:
+        try:
+            _cache_sp["url"] = (sharepoint.info(sharepoint.RAIZ) or {}).get("url", "")
+        except sharepoint.ErrorSharePoint:
+            return ""
+    return _cache_sp["url"]
+
+
+def _proyectos_sp(fresco=False):
+    """Como _proyectos_en_disco, leyendo SharePoint; rutas con «/». Se guarda un minuto (cada lectura son varias
+    peticiones a Microsoft Graph)."""
+    if not fresco and _cache_sp["proyectos"] is not None and time.time() - _cache_sp["t"] < 60:
+        return dict(_cache_sp["proyectos"])
+    out = {}
+    for base in ("01 Pipeline", "02 Archivo"):
+        for etapa in sharepoint.listar(f"{sharepoint.RAIZ}/{base}"):
+            if not etapa["carpeta"]:
+                continue
+            for n in sharepoint.listar(f"{sharepoint.RAIZ}/{base}/{etapa['nombre']}"):
+                m = re.match(r"GD[ _-]?(\d{3,4})\b", n["nombre"])
+                if m and n["carpeta"]:
+                    out[int(m.group(1))] = f"{base}/{etapa['nombre']}/{n['nombre']}"
+    _cache_sp.update(t=time.time(), proyectos=dict(out))
+    return out
+
+
+def _proyectos():
+    """{numero: carpeta relativa} de la carpeta sincronizada o de SharePoint; None si no hay ninguna."""
+    raiz = raiz_pipeline()
+    if raiz:
+        return _proyectos_en_disco(raiz)
+    if sharepoint.disponible():
+        return _proyectos_sp()
+    return None
+
+
+def siguiente_id(proyectos=None):
+    if proyectos is None:
+        proyectos = _proyectos()
+    if proyectos is None:
         return None
-    usados = set(_proyectos_en_disco(raiz))
+    usados = set(proyectos)
     with _db() as c:  # también los que este evaluador ya asignó, por si la carpeta aún no sincroniza
         for (p,) in c.execute("select proyecto from leads where proyecto<>''"):
             m = re.search(r"(\d{3,4})", p)
@@ -166,7 +218,14 @@ def siguiente_id(raiz=None):
 
 def estado_pipeline():
     raiz = raiz_pipeline()
-    return dict(disponible=bool(raiz), raiz=raiz or "", siguiente=f"GD {siguiente_id(raiz):04d}" if raiz else "",
+    sp = raiz is None and sharepoint.disponible()
+    if not raiz and not sp:
+        return dict(disponible=False, raiz="", siguiente="", subcarpetas=SUBCARPETAS)
+    try:
+        sig = siguiente_id()
+    except sharepoint.ErrorSharePoint as e:
+        return dict(disponible=False, raiz="", siguiente="", subcarpetas=SUBCARPETAS, error=str(e))
+    return dict(disponible=True, raiz=raiz or "SharePoint · Desarrollo GD", sharepoint=sp, siguiente=f"GD {sig:04d}",
                 subcarpetas=SUBCARPETAS)
 
 
@@ -203,11 +262,12 @@ def resumen_correo(lead, evaluacion=None, motivo="e1", con_layout=False):
                           ("restricciones", "Restricciones"), ("titulos", "Estudio de títulos"), ("tir", "TIR del proyecto")):
         if ev.get(clave):
             filas.append((nombre, str(ev[clave])))
-    pref = (lead.get("carpeta") or "").rstrip("\\/") + os.sep
+    # las rutas guardadas en Windows llevan «\» y las de SharePoint «/»
+    pref = (lead.get("carpeta") or "").replace("\\", "/").rstrip("/") + "/"
     # (nombre a mostrar, enlace web del archivo en SharePoint); el enlace sale de la ruta relativa a la raíz del pipeline
-    archivos = sorted({((x["archivo"][len(pref):] if x["archivo"].startswith(pref) else x["archivo"]).replace("\\", " / "),
+    archivos = sorted({((a[len(pref):] if a.startswith(pref) else a).replace("/", " / "),
                         url_sharepoint(x["archivo"]) if lead.get("url") else "")
-                       for x in lead.get("entregables") or []})
+                       for x in lead.get("entregables") or [] for a in [x["archivo"].replace("\\", "/")]})
     url = lead.get("url") or ""
     asunto = (f"Nuevo proyecto en E1: {lead['proyecto']} {lead['nombre']}" if motivo == "e1"
               else f"Entregables actualizados: {lead['proyecto']} {lead['nombre']}")
@@ -292,8 +352,10 @@ def puntos_pipeline(evaluaciones_pts, u=None):
     """Puntos de la capa «Pipeline Solcor»: cada lead con coordenada (su estado; si ya es proyecto, la etapa de la
     carpeta donde está hoy en SharePoint: E1, E2…) y cada evaluación guardada que no está ligada a un lead.
     u: si se da, solo los leads de ese usuario (alcance «solo los suyos», #51)."""
-    raiz = raiz_pipeline()
-    en_disco = _proyectos_en_disco(raiz) if raiz else {}
+    try:
+        en_disco = _proyectos() or {}
+    except sharepoint.ErrorSharePoint:
+        en_disco = {}  # sin SharePoint el mapa igual muestra los leads, solo sin la etapa actual
     out = []
     for l in listar():
         if l["lat"] is None or (u is not None and not es_suyo(u, l)):
@@ -301,7 +363,7 @@ def puntos_pipeline(evaluaciones_pts, u=None):
         etapa = ""
         m = re.search(r"(\d{3,4})", l["proyecto"] or "")
         if m and int(m.group(1)) in en_disco:
-            partes = en_disco[int(m.group(1))].split(os.sep)
+            partes = re.split(r"[\\/]", en_disco[int(m.group(1))])
             etapa = partes[1] if partes[0] == "01 Pipeline" else "Archivo"
         out.append(dict(tipo="lead", id=l["id"], nombre=l["nombre"], proyecto=l["proyecto"], estado=l["estado"],
                         estado_txt=(f"Proyecto {etapa}" if etapa and etapa != "Archivo" else "Archivado" if etapa else l["estado_txt"]),
@@ -347,10 +409,29 @@ def borrar(u, lid):
 
 
 # ---------------------------------------------------------------- paso a E1
+# quien sincroniza «Desarrollo GD» con OneDrive la tiene en ~75 caracteres (C:\Users\…\Solcor Colombia S.A.S. - Desarrollo GD)
+LARGO_RAIZ_SINCRONIZADA = 80
+
+
+def _crear_carpetas_sp(nombre):
+    """Crea «01 Pipeline/E1/GD 00NN Nombre» y sus subcarpetas en SharePoint. Devuelve (proyecto, carpeta relativa)."""
+    proyecto = f"GD {siguiente_id(_proyectos_sp(fresco=True)):04d}"
+    rel = f"01 Pipeline/E1/{proyecto} {nombre}"
+    if LARGO_RAIZ_SINCRONIZADA + len(rel) + 1 + max(len(s) for s in SUBCARPETAS) + 1 + 60 > MAX_RUTA + 20:
+        raise ValueError("El nombre es muy largo para la ruta de SharePoint; usa uno más corto.")
+    if sharepoint.info(f"{sharepoint.RAIZ}/{rel}"):
+        raise ValueError(f"Ya existe la carpeta {rel}.")
+    for s in SUBCARPETAS:
+        sharepoint.crear_carpeta(f"{sharepoint.RAIZ}/{rel}/{s}")  # crea también la del proyecto
+    _cache_sp["proyectos"] = None
+    return proyecto, rel
+
+
 def crear_proyecto(u, lid, nombre_corto=None):
     """Asigna el siguiente ID, crea «01 Pipeline/E1/GD 00NN Nombre» con sus subcarpetas y deja el lead en E1."""
     raiz = raiz_pipeline()
-    if not raiz:
+    sp = raiz is None and sharepoint.disponible()
+    if not raiz and not sp:
         raise ValueError("No se encontró la carpeta «Desarrollo GD» sincronizada en este equipo. "
                          "Configura su ruta en datos/config_pipeline.json.")
     lead = obtener(lid)
@@ -360,19 +441,25 @@ def crear_proyecto(u, lid, nombre_corto=None):
     if len(nombre) < 3:
         raise ValueError("El nombre del proyecto debe tener al menos 3 caracteres.")
     with _lock:
-        num = siguiente_id(raiz)
-        proyecto = f"GD {num:04d}"
-        rel = os.path.join("01 Pipeline", "E1", f"{proyecto} {nombre}")
-        destino = os.path.join(raiz, rel)
-        # debe caber: carpeta del proyecto + subcarpeta + un nombre de archivo de la convención (~60 caracteres)
-        if len(destino) + 1 + max(len(s) for s in SUBCARPETAS) + 1 + 60 > MAX_RUTA + 20:
-            raise ValueError("El nombre es muy largo para la ruta de SharePoint; usa uno más corto.")
-        if os.path.exists(destino):
-            raise ValueError(f"Ya existe la carpeta {rel}.")
-        os.makedirs(os.path.join(raiz, "01 Pipeline", "E1"), exist_ok=True)
-        os.makedirs(destino)
-        for s in SUBCARPETAS:
-            os.makedirs(os.path.join(destino, s))
+        if sp:
+            try:
+                proyecto, rel = _crear_carpetas_sp(nombre)
+            except sharepoint.ErrorSharePoint as e:
+                raise ValueError(str(e)) from None
+        else:
+            num = siguiente_id(_proyectos_en_disco(raiz))
+            proyecto = f"GD {num:04d}"
+            rel = os.path.join("01 Pipeline", "E1", f"{proyecto} {nombre}")
+            destino = os.path.join(raiz, rel)
+            # debe caber: carpeta del proyecto + subcarpeta + un nombre de archivo de la convención (~60 caracteres)
+            if len(destino) + 1 + max(len(s) for s in SUBCARPETAS) + 1 + 60 > MAX_RUTA + 20:
+                raise ValueError("El nombre es muy largo para la ruta de SharePoint; usa uno más corto.")
+            if os.path.exists(destino):
+                raise ValueError(f"Ya existe la carpeta {rel}.")
+            os.makedirs(os.path.join(raiz, "01 Pipeline", "E1"), exist_ok=True)
+            os.makedirs(destino)
+            for s in SUBCARPETAS:
+                os.makedirs(os.path.join(destino, s))
         with _db() as c:
             c.execute("update leads set estado='e1', proyecto=?, carpeta=?, modificado=? where id=?",
                       (proyecto, rel, _ahora(), lid))
@@ -392,7 +479,8 @@ def guardar_entregable(u, lid, tipo, datos, ext, descripcion=None):
     versiones anteriores (v01, v02…). Devuelve la ruta relativa a «Desarrollo GD»."""
     lead = obtener(lid)
     raiz = raiz_pipeline()
-    if lead["estado"] != "e1" or not lead["carpeta"] or not raiz:
+    sp = raiz is None and sharepoint.disponible()
+    if lead["estado"] != "e1" or not lead["carpeta"] or not (raiz or sp):
         raise ValueError("El lead aún no tiene carpeta de proyecto: primero pásalo a E1.")
     sub, desc = ("0 Resumen", "Ficha del lead") if tipo == "lead" else ENTREGABLES.get(tipo, (None, None))
     if not sub:
@@ -400,6 +488,12 @@ def guardar_entregable(u, lid, tipo, datos, ext, descripcion=None):
     ext = ext if ext.startswith(".") else "." + ext
     if ext.lower() not in (".docx", ".pptx", ".kml", ".kmz", ".pdf", ".xlsx", ".dxf", ".txt", ".png", ".jpg"):
         raise ValueError("Tipo de archivo no admitido como entregable.")
+    desc = _nombre_carpeta(descripcion or desc)
+    if sp:
+        try:
+            return _guardar_entregable_sp(u, lid, lead, tipo, sub, desc, datos, ext)
+        except sharepoint.ErrorSharePoint as e:
+            raise ValueError(str(e)) from None
     carpeta = os.path.join(raiz, lead["carpeta"], sub)
     # OneDrive puede ocultar la carpeta unos segundos mientras sincroniza (#53: error pasajero en GD 0091)
     for _ in range(5):
@@ -409,7 +503,6 @@ def guardar_entregable(u, lid, tipo, datos, ext, descripcion=None):
     if not os.path.isdir(os.path.join(raiz, lead["carpeta"])):
         raise ValueError(f"No se encuentra la carpeta del proyecto ({lead['carpeta']}); puede haberse movido de etapa.")
     os.makedirs(carpeta, exist_ok=True)
-    desc = _nombre_carpeta(descripcion or desc)
     with _lock:
         for v in range(1, 100):
             nombre = f"{date.today():%Y%m%d} E1 {desc} v{v:02d}{ext}"
@@ -427,4 +520,33 @@ def guardar_entregable(u, lid, tipo, datos, ext, descripcion=None):
             c.execute("insert into entregables(lead_id, tipo, archivo, por, fecha) values (?,?,?,?,?)",
                       (lid, tipo, rel, u.get("nombre") or u.get("correo") or "", _ahora()))
             c.execute("update leads set modificado=? where id=?", (_ahora(), lid))
+    return rel
+
+
+def _registrar_entregable(u, lid, tipo, rel):
+    with _db() as c:
+        c.execute("insert into entregables(lead_id, tipo, archivo, por, fecha) values (?,?,?,?,?)",
+                  (lid, tipo, rel, u.get("nombre") or u.get("correo") or "", _ahora()))
+        c.execute("update leads set modificado=? where id=?", (_ahora(), lid))
+
+
+def _guardar_entregable_sp(u, lid, lead, tipo, sub, desc, datos, ext):
+    """guardar_entregable en SharePoint (sin carpeta sincronizada): misma convención de nombres y versiones."""
+    proyecto = lead["carpeta"].replace("\\", "/")
+    if not sharepoint.info(f"{sharepoint.RAIZ}/{proyecto}"):
+        raise ValueError(f"No se encuentra la carpeta del proyecto ({proyecto}); puede haberse movido de etapa.")
+    with _lock:
+        existentes = {e["nombre"].lower() for e in sharepoint.listar(f"{sharepoint.RAIZ}/{proyecto}/{sub}")}
+        for v in range(1, 100):
+            nombre = f"{date.today():%Y%m%d} E1 {desc} v{v:02d}{ext}"
+            if nombre.lower() not in existentes:
+                break
+        else:
+            raise ValueError("Demasiadas versiones del mismo entregable hoy.")
+        if LARGO_RAIZ_SINCRONIZADA + len(f"{proyecto}/{sub}/{nombre}") > 255:
+            raise ValueError("La ruta del archivo supera el límite de Windows; acorta el nombre del proyecto.")
+        # la subcarpeta se crea sola al subir; si otro guardó el mismo nombre a la vez, SharePoint lo renombra
+        guardado = sharepoint.escribir(f"{sharepoint.RAIZ}/{proyecto}/{sub}/{nombre}", datos)
+        rel = f"{proyecto}/{sub}/{guardado['nombre']}"
+        _registrar_entregable(u, lid, tipo, rel)
     return rel

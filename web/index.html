@@ -1194,7 +1194,9 @@ const leads = {
     const j = await (await fetch("api/leads")).json();
     this.lista = j.leads; this.pipeline = j.pipeline; this.estados = j.estados;
     document.getElementById("ldPipe").innerHTML = j.pipeline.disponible
-      ? `Carpeta <b>Desarrollo GD</b> encontrada. El próximo proyecto será <b>${esc(j.pipeline.siguiente)}</b> y se crea en <code>01 Pipeline\\E1</code> al pasar el lead a E1.`
+      ? `Carpeta <b>Desarrollo GD</b> ${j.pipeline.sharepoint ? "en SharePoint" : "encontrada"}. El próximo proyecto será <b>${esc(j.pipeline.siguiente)}</b> y se crea en <code>01 Pipeline\\E1</code> al pasar el lead a E1.`
+      : j.pipeline.error
+      ? `<span style="color:var(--warn)">No se pudo leer la carpeta «Desarrollo GD» en SharePoint: ${esc(j.pipeline.error)}</span> Los leads se pueden registrar y evaluar; vuelve a abrir esta ventana en un momento.`
       : `<span style="color:var(--warn)">No se encontró la carpeta «Desarrollo GD» sincronizada en el equipo que corre el Evaluador.</span> Los leads se pueden registrar y evaluar; para crear carpetas de proyecto hay que configurar su ruta.`;
     document.getElementById("ldEstado").innerHTML = `<option value="">Todos</option>` + Object.entries(j.estados).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
     document.getElementById("ldCanal").innerHTML = `<option value="">Sin registrar</option>` + j.canales.map(c => `<option>${esc(c)}</option>`).join("");

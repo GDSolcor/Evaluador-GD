@@ -373,6 +373,105 @@ def leads_y_paso_a_proyecto():
 
 
 @prueba
+def leads_en_sharepoint_por_la_ruta():
+    """Sin carpeta sincronizada (Evaluador en la nube): carpetas y entregables van a SharePoint por la Ruta
+    (/api/interno/sharepoint, firmado con GD_PORTAL_SECRETO). Aquí la Ruta es un servidor falso sobre una carpeta."""
+    import base64
+    import hashlib
+    import hmac
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    secreto, sp = "secreto-sp", os.path.join(TMP, "sharepoint")
+    os.makedirs(os.path.join(sp, "Desarrollo GD", "01 Pipeline", "E3", "GD 0090 Existente"))
+    os.makedirs(os.path.join(sp, "Desarrollo GD", "02 Archivo", "Descartados", "GD 0095 Viejo"))
+    vistas = []
+
+    class RutaFalsa(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            cuerpo = self.rfile.read(int(self.headers["Content-Length"]))
+            fecha = self.headers.get("X-GD-Fecha", "")
+            esperada = hmac.new(secreto.encode(), b"sp1\n" + fecha.encode() + b"\n" + cuerpo, hashlib.sha256).hexdigest()
+            if self.headers.get("X-GD-Firma") != esperada or abs(time.time() - int(fecha)) > 300:
+                return self._json(401, dict(error="Firma no válida"))
+            d = json.loads(cuerpo)
+            assert d["ruta"].split("/")[0] == "Desarrollo GD" and ".." not in d["ruta"].split("/")
+            vistas.append(d["op"])
+            p = os.path.join(sp, *d["ruta"].split("/"))
+            el = lambda q: dict(nombre=os.path.basename(q), ruta=os.path.relpath(q, sp).replace(os.sep, "/"),
+                                carpeta=os.path.isdir(q), url="https://sharepoint.test/" + os.path.relpath(q, sp).replace(os.sep, "/"))
+            if d["op"] == "listar":
+                return self._json(200, dict(elementos=[el(os.path.join(p, n)) for n in sorted(os.listdir(p))] if os.path.isdir(p) else []))
+            if d["op"] == "info":
+                return self._json(200, dict(elemento=el(p) if os.path.exists(p) else None))
+            if d["op"] == "crear_carpeta":
+                os.makedirs(p, exist_ok=True)
+                return self._json(200, dict(elemento=el(p)))
+            if d["op"] == "escribir":
+                base, ext = os.path.splitext(p)
+                k = 1
+                while os.path.exists(p):  # conflictBehavior=rename de Graph
+                    p, k = f"{base} {k}{ext}", k + 1
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                open(p, "wb").write(base64.b64decode(d["datos"]))
+                return self._json(200, dict(elemento=el(p)))
+            self._json(400, dict(error="op"))
+
+        def _json(self, codigo, obj):
+            b = json.dumps(obj).encode()
+            self.send_response(codigo)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+    srv = HTTPServer(("127.0.0.1", 0), RutaFalsa)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    antes = {k: os.environ.get(k) for k in ("GD_PORTAL_SECRETO", "EVALUADOR_SP_PUENTE", "EVALUADOR_LEADS")}
+    os.environ.update(GD_PORTAL_SECRETO=secreto, EVALUADOR_SP_PUENTE=f"http://127.0.0.1:{srv.server_port}/api/interno/sharepoint",
+                      EVALUADOR_LEADS=os.path.join(TMP, "leads_sp.db"))
+    import leads
+    raiz_antes, db_antes = leads.raiz_pipeline, leads.DB_PATH
+    leads.raiz_pipeline = lambda: None  # como en el contenedor: sin la carpeta sincronizada de OneDrive
+    leads.DB_PATH = os.environ["EVALUADOR_LEADS"]
+    try:
+        u = dict(id=1, nombre="Ana", correo="a@b.co", rol="usuario")
+        est = leads.estado_pipeline()
+        assert est["disponible"] and est["sharepoint"] and est["siguiente"] == "GD 0096", est
+        lid = leads.guardar(u, dict(nombre="GD Salitre Areneras", lon=-73.84, lat=5.29, canal=leads.CANALES[0]))
+        lead = leads.crear_proyecto(u, lid, "Salitre Areneras")
+        assert lead["proyecto"] == "GD 0096" and lead["carpeta"] == "01 Pipeline/E1/GD 0096 Salitre Areneras", lead
+        carpeta = os.path.join(sp, "Desarrollo GD", "01 Pipeline", "E1", "GD 0096 Salitre Areneras")
+        assert sorted(os.listdir(carpeta)) == sorted(leads.SUBCARPETAS)
+        assert len(os.listdir(os.path.join(carpeta, "0 Resumen"))) == 1  # la ficha del lead
+        assert lead["url"] == "https://sharepoint.test/Desarrollo%20GD/01%20Pipeline/E1/GD%200096%20Salitre%20Areneras", lead["url"]
+        a = leads.guardar_entregable(u, lid, "financiero", b"uno", ".xlsx")
+        b = leads.guardar_entregable(u, lid, "financiero", b"dos", ".xlsx")
+        assert a.endswith("v01.xlsx") and b.endswith("v02.xlsx") and a.startswith("01 Pipeline/E1/GD 0096 Salitre Areneras/8 Financiera/")
+        assert open(os.path.join(sp, "Desarrollo GD", *b.split("/")), "rb").read() == b"dos"
+        assert leads.crear_proyecto(u, leads.guardar(u, dict(nombre="Otro predio")))["proyecto"] == "GD 0097"
+        assert [p["etapa"] for p in leads.puntos_pipeline([]) if p["tipo"] == "lead"] == ["E1"]
+        # si la Ruta rechaza la firma, el error se explica y no se crea nada
+        os.environ["GD_PORTAL_SECRETO"] = "otro"
+        leads._cache_sp["proyectos"] = None
+        assert not leads.estado_pipeline()["disponible"]
+        try:
+            leads.crear_proyecto(u, leads.guardar(u, dict(nombre="Tercer predio")))
+            raise AssertionError("creó un proyecto con la firma rechazada")
+        except ValueError as e:
+            assert "401" in str(e), e
+    finally:
+        leads.raiz_pipeline, leads.DB_PATH = raiz_antes, db_antes
+        leads._cache_sp.update(proyectos=None, url="")
+        for k, v in antes.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        srv.shutdown()
+
+
+@prueba
 def kml_de_cualquier_espacio_de_nombres():
     # ticket #44: un KML con otro espacio de nombres se leía vacío y reventaba con división por cero
     import evaluador
